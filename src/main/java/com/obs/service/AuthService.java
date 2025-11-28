@@ -3,16 +3,14 @@ package com.obs.service;
 import com.obs.model.User;
 import com.obs.model.Role;
 import com.obs.model.RefreshToken;
+import com.obs.model.UserProfile;
 import com.obs.repository.UserRepository;
 import com.obs.repository.RefreshTokenRepository;
+import com.obs.repository.UserProfileRepository;
 import com.obs.security.JwtTokenUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,9 +23,8 @@ import java.util.UUID;
 import java.util.List;
 
 /**
- * AuthService - DEVELOPMENT VERSION with Plain Text Passwords
- * WARNING: This version stores passwords in plain text for testing purposes only
- * DO NOT use in production environment
+ * AuthService - Handles authentication and token generation
+ * NOTE: Uses BCrypt hashed passwords aligned with SecurityConfig
  */
 @Service
 public class AuthService {
@@ -44,6 +41,12 @@ public class AuthService {
     
     @Autowired
     private EmailService emailService;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private UserProfileRepository userProfileRepository;
     
     // Development login with plain text password comparison
     public Map<String, Object> login(Map<String, String> loginRequest) {
@@ -53,9 +56,8 @@ public class AuthService {
         try {
             User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new RuntimeException("User not found"));
-            
-            // Plain text password comparison for development
-            if (!user.getPassword().equals(password)) {
+
+            if (!passwordEncoder.matches(password, user.getPassword())) {
                 throw new RuntimeException("Invalid username or password");
             }
             
@@ -72,13 +74,14 @@ public class AuthService {
             if (refreshToken != null) {
                 response.put("refreshToken", refreshToken);
             }
+            UserProfile profile = userProfileRepository.findByUser(user).orElse(null);
             response.put("user", Map.of(
                 "id", user.getId(),
                 "username", user.getUsername(),
                 "email", user.getEmail(),
-                "firstName", user.getFirstName() != null ? user.getFirstName() : "",
-                "lastName", user.getLastName() != null ? user.getLastName() : "",
-                "phone", user.getPhone() != null ? user.getPhone() : "",
+                "firstName", profile != null && profile.getFirstName() != null ? profile.getFirstName() : "",
+                "lastName", profile != null && profile.getLastName() != null ? profile.getLastName() : "",
+                "phone", profile != null && profile.getPhoneNumber() != null ? profile.getPhoneNumber() : "",
                 "role", user.getRole().toString()
             ));
             
@@ -100,12 +103,11 @@ public class AuthService {
         String firstName = (String) registerRequest.get("firstName");
         String lastName = (String) registerRequest.get("lastName");
         String phone = (String) registerRequest.get("phone");
-        String dateOfBirth = (String) registerRequest.get("dateOfBirth");
         String address = (String) registerRequest.get("address");
         
         // Default role is USER
         Role role = Role.USER;
-        
+
         if (userRepository.findByUsername(username).isPresent()) {
             throw new RuntimeException("Username already exists");
         }
@@ -117,26 +119,19 @@ public class AuthService {
         User user = new User();
         user.setUsername(username);
         user.setEmail(email);
-        // Store password as plain text for development
-        user.setPassword(password);
+        user.setPassword(passwordEncoder.encode(password));
         user.setRole(role);
-        user.setFirstName(firstName);
-        user.setLastName(lastName);
-        user.setPhone(phone);
-        user.setAddress(address);
         user.setActive(true);
         
-        // Parse date of birth if provided
-        if (dateOfBirth != null && !dateOfBirth.trim().isEmpty()) {
-            try {
-                // Assuming date format is YYYY-MM-DD
-                user.setDateOfBirth(java.sql.Date.valueOf(dateOfBirth));
-            } catch (Exception e) {
-                log.warn("Invalid date of birth format for user {}: {}", username, dateOfBirth);
-            }
-        }
-        
         user = userRepository.save(user);
+
+        UserProfile profile = userProfileRepository.findByUser(user).orElse(new UserProfile());
+        profile.setUser(user);
+        profile.setFirstName(firstName);
+        profile.setLastName(lastName);
+        profile.setPhoneNumber(phone);
+        profile.setAddress(address);
+        userProfileRepository.save(profile);
         
         // Send welcome email
         boolean emailSent = false;
@@ -155,12 +150,12 @@ public class AuthService {
             "id", user.getId(),
             "username", user.getUsername(),
             "email", user.getEmail(),
-            "firstName", user.getFirstName() != null ? user.getFirstName() : "",
-            "lastName", user.getLastName() != null ? user.getLastName() : "",
+            "firstName", profile.getFirstName() != null ? profile.getFirstName() : "",
+            "lastName", profile.getLastName() != null ? profile.getLastName() : "",
             "role", user.getRole().toString()
         ));
         
-        log.info("User {} registered successfully with plain text password", username);
+        log.info("User {} registered successfully", username);
         return response;
     }
     
@@ -171,7 +166,7 @@ public class AuthService {
         RefreshToken refreshToken = new RefreshToken();
         refreshToken.setToken(UUID.randomUUID().toString());
         refreshToken.setUser(user);
-        refreshToken.setExpiryDate(Instant.now().plusSeconds(7 * 24 * 60 * 60)); // 7 days
+        refreshToken.setExpiresAt(Instant.now().plusSeconds(7 * 24 * 60 * 60)); // 7 days
         
         refreshTokenRepository.save(refreshToken);
         return refreshToken.getToken();
@@ -186,7 +181,7 @@ public class AuthService {
         }
         
         RefreshToken token = tokenOpt.get();
-        if (token.getExpiryDate().isBefore(Instant.now())) {
+        if (token.getExpiresAt().isBefore(Instant.now())) {
             refreshTokenRepository.delete(token);
             throw new RuntimeException("Refresh token expired");
         }
@@ -211,10 +206,9 @@ public class AuthService {
         User user = userRepository.findByUsername(username)
             .orElseThrow(() -> new RuntimeException("User not found"));
         
-        // Store new password as plain text
-        user.setPassword(newPassword);
+        user.setPassword(passwordEncoder.encode(newPassword));
         userRepository.save(user);
-        
-        log.info("Password reset for user {} with plain text storage", username);
+
+        log.info("Password reset for user {}", username);
     }
 }

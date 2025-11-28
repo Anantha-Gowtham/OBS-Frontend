@@ -1704,12 +1704,36 @@ public class UserService {
     }
     
     public Map<String, Object> getProfile() {
-        return Map.of(
-            "name", "Demo User",
-            "email", "demo@example.com",
-            "phone", "+91-9876543210",
-            "address", "123 Demo Street, Demo City"
-        );
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal())) {
+            return Map.of("success", false, "message", "User not authenticated");
+        }
+
+        User currentUser = userRepository.findByUsername(auth.getName())
+                .orElseThrow(() -> new RuntimeException("User not found"));
+
+        Optional<UserProfile> profileOpt = userProfileRepository.findByUser(currentUser);
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("userId", currentUser.getId());
+        data.put("username", currentUser.getUsername());
+        data.put("email", currentUser.getEmail());
+        data.put("role", currentUser.getRole() != null ? currentUser.getRole().name() : null);
+
+        profileOpt.ifPresent(profile -> {
+            data.put("firstName", profile.getFirstName());
+            data.put("lastName", profile.getLastName());
+            data.put("phoneNumber", profile.getPhoneNumber());
+            data.put("addressLine1", profile.getAddress());
+            data.put("updatedAt", profile.getUpdatedAt());
+        });
+
+        if (!data.containsKey("firstName")) data.put("firstName", "");
+        if (!data.containsKey("lastName")) data.put("lastName", "");
+        if (!data.containsKey("phoneNumber")) data.put("phoneNumber", "");
+        if (!data.containsKey("addressLine1")) data.put("addressLine1", "");
+
+        return Map.of("success", true, "data", data);
     }
     
     public Map<String, Object> updateProfile(Map<String, Object> data) {
